@@ -1,12 +1,13 @@
 <?php
 
 require_once('lp-tables-admin.php');
+require_once('lp-member-status.php');
 
 function lp_query_signers($limit = null, $offset = 0, $apply_filters = true, $count_only = false, $order_by = 'ID', $include_campaign_status = false)
 {
     global $wpdb;
 
-    $filters = ['CampaignStatus' => 'campaign.status', 'Campaign' => 'campaign.name', 'Status' => 'signer.status', 'Email Status' => 'signer.email_status', 'Share Public' => 'signer.share_granted', 'Helper' => 'signer.is_helper', 'Supporter' => 'signer.is_supporter', 'Age' => 'signer.age', 'Collected By' => 'signer_proxy.name', 'Entered By' => 'users.display_name'];
+    $filters = ['CampaignStatus' => 'campaign.status', 'Campaign' => 'campaign.name', 'Reviewed' => 'signer.status', 'Email Status' => 'signer.email_status', 'Share Public' => 'signer.share_granted', 'Helper' => 'signer.is_helper', 'Supporter' => 'signer.is_supporter', 'Age' => 'signer.age', 'Collected By' => 'signer_proxy.name', 'Entered By' => 'users.display_name'];
 
     $table_name = $wpdb->prefix . 'lp_signer';
     $campaign_table = $wpdb->prefix . 'lp_campaign';
@@ -19,7 +20,7 @@ function lp_query_signers($limit = null, $offset = 0, $apply_filters = true, $co
         $query .= "COUNT(*) 'Count' ";
     } else {
         $query .= "campaign.name 'Campaign', campaign.slug,
-                     signer.id 'ID', signer.status 'Status', signer.created 'Created', signer.name 'Name', signer.age 'Age', signer.photo_file 'Photo', signer.title 'Title', signer.email 'Email', signer.email_status 'Email Status', signer.phone 'Phone', signer.comments 'Comments', signer.share_granted 'Share Public', signer.is_helper 'Helper', signer.is_supporter 'Supporter',
+                     signer.id 'ID', signer.status 'Reviewed', signer.created 'Created', signer.name 'Name', '' AS 'Status', signer.age 'Age', signer.photo_file 'Photo', signer.title 'Title', signer.email 'Email', signer.email_status 'Email Status', signer.phone 'Phone', signer.comments 'Comments', signer.share_granted 'Share Public', signer.is_helper 'Helper', signer.is_supporter 'Supporter', signer.is_board_member 'Board Member', signer.is_contributor 'Contributing Member',
                      address.line_1 'Line 1', address.line_2 'Line 2', address.city 'City', address.state 'State', address.zip 'Zip', address.neighborhood 'Neighborhood',
                      signer_proxy.name 'Collected By', users.display_name 'Entered By' ";
         if ($include_campaign_status) {
@@ -44,7 +45,22 @@ function lp_query_signers($limit = null, $offset = 0, $apply_filters = true, $co
     }
 
     //echo "<pre>$query</pre>";
-    return $wpdb->get_results($query, $count_only ? OBJECT : ARRAY_A);
+    if ($count_only) {
+        return $wpdb->get_results($query);
+    }
+    $rows = $wpdb->get_results($query, ARRAY_A) ?: [];
+    $active = lp_signers_active_now();
+    foreach ($rows as &$row) {
+        $row['Status'] = lp_member_status(true, $row['Board Member'], $row['Contributing Member'], isset($active['signer:' . $row['ID']]));
+    }
+    unset($row);
+    return $rows;
+}
+
+/** Attendees active as of now, counting any meeting held today. */
+function lp_signers_active_now()
+{
+    return lp_active_attendees((new DateTimeImmutable(wp_date('Y-m-d')))->modify('+1 day')->format('Y-m-d'));
 }
 
 function lp_review_signers()
@@ -52,22 +68,6 @@ function lp_review_signers()
     if (!is_user_logged_in()) {
         echo 'You need to sign in to access this page.';
         return;
-    }
-
-    if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-        $users = array_keys($_POST['user-id']);
-        if (count($users) > 0) {
-            global $wpdb;
-            $table_name = $wpdb->prefix . 'lp_signer';
-            if (array_key_exists('new_status', $_POST) && $_POST['new_status'] !== '-- No Change --') {
-                $query = "UPDATE `$table_name` SET status = '" . $_POST['new_status'] . "', approved_id = " . wp_get_current_user()->ID . ' WHERE id IN (' . implode(',', $users) . ')';
-                $wpdb->get_results($query);
-            }
-            if (array_key_exists('new_email_status', $_POST) && $_POST['new_email_status'] !== '-- No Change --') {
-                $query = "UPDATE `$table_name` SET email_status = '" . $_POST['new_email_status'] . "' WHERE id IN (" . implode(',', $users) . ')';
-                $wpdb->get_results($query);
-            }
-        }
     }
 
     if (!current_user_can('moderate_comments')) {
@@ -136,6 +136,9 @@ function lp_review_signers()
 }
 
 function lp_fetch_signers_json_handler() {
+    if (!current_user_can('moderate_comments')) {
+        wp_die('You do not have access to this download.', '', ['response' => 403]);
+    }
     $result = lp_query_signers(apply_filters: false);
     $header_output = false;
     $out = fopen('php://output', 'w');
@@ -150,7 +153,7 @@ function lp_fetch_signers_json_handler() {
     wp_die();
 }
 
-function lp_update_signer_contact_handler()
+function lp_update_signer_handler()
 {
     global $wpdb;
     check_ajax_referer('lp_review_signers', 'nonce');
@@ -164,6 +167,9 @@ function lp_update_signer_contact_handler()
     $email = $field('email');
     $phone = $field('phone');
     $email_status = $field('email_status');
+    $reviewed = $field('reviewed');
+    $is_board_member = $field('board_member') === '1' ? 1 : 0;
+    $is_contributor = $field('contributing_member') === '1' ? 1 : 0;
     if (!$id) {
         wp_send_json_error('Unknown signer', 400);
     }
@@ -176,15 +182,32 @@ function lp_update_signer_contact_handler()
     if (!in_array($email_status, ['Unknown', 'Valid', 'Full', 'Invalid', 'Unsubscribed'], true)) {
         wp_send_json_error('Unknown email status', 400);
     }
+    if (!in_array($reviewed, ['Unreviewed', 'Approved', 'Quarantined', 'Duplicate'], true)) {
+        wp_send_json_error('Unknown review status', 400);
+    }
     $table = $wpdb->prefix . 'lp_signer';
-    // Empty email/phone are stored as NULL.
+    // Empty email/phone are stored as NULL. approved_id records who last changed the
+    // review status, so it is assigned before status (MySQL assigns left to right).
     $result = $wpdb->query($wpdb->prepare(
-        "UPDATE `$table` SET email = NULLIF(%s, ''), phone = NULLIF(%s, ''), email_status = %s WHERE id = %d",
-        $email, $phone, $email_status, $id
+        "UPDATE `$table` SET email = NULLIF(%s, ''), phone = NULLIF(%s, ''), email_status = %s,
+             approved_id = IF(status = %s, approved_id, %d), status = %s,
+             is_board_member = %d, is_contributor = %d
+         WHERE id = %d",
+        $email, $phone, $email_status, $reviewed, get_current_user_id(), $reviewed, $is_board_member, $is_contributor, $id
     ));
     if ($result === false) {
         wp_send_json_error('Database error', 500);
     }
-    wp_send_json_success(['email' => $email === '' ? null : $email, 'phone' => $phone === '' ? null : $phone, 'email_status' => $email_status]);
+    $active = lp_signers_active_now();
+    // Keyed like the signer rows, so the page can merge these straight into one.
+    wp_send_json_success([
+        'Email' => $email === '' ? null : $email,
+        'Phone' => $phone === '' ? null : $phone,
+        'Email Status' => $email_status,
+        'Reviewed' => $reviewed,
+        'Board Member' => (string) $is_board_member,
+        'Contributing Member' => (string) $is_contributor,
+        'Status' => lp_member_status(true, $is_board_member, $is_contributor, isset($active['signer:' . $id])),
+    ]);
 }
-add_action('wp_ajax_lp_update_signer_contact', 'lp_update_signer_contact_handler');
+add_action('wp_ajax_lp_update_signer', 'lp_update_signer_handler');

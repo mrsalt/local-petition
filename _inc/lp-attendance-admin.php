@@ -9,6 +9,7 @@ const LP_MEETING_TAG = 'meeting';
 const LP_MEETING_TAXONOMIES = ['tribe_events_cat', 'post_tag'];
 
 require_once('address-sanitizer.php');
+require_once('lp-member-status.php');
 
 /** IDs of the 'meeting' term in each taxonomy that has one, keyed by taxonomy. */
 function lp_attendance_meeting_terms()
@@ -88,6 +89,28 @@ function lp_attendance_candidates()
     global $wpdb;
     $rows = $wpdb->get_results(lp_attendance_people_sql(false), ARRAY_A);
     return array_map('lp_attendance_signer_row', $rows ?: []);
+}
+
+/**
+ * Status of everyone as of an event's date, keyed 'signer:ID' / 'person:ID'.
+ * Non-Members are left out.
+ */
+function lp_attendance_statuses($event_id)
+{
+    global $wpdb;
+    $signer_table = $wpdb->prefix . 'lp_signer';
+    $start = strtotime((string) get_post_meta($event_id, '_EventStartDate', true));
+    $active = $start ? lp_active_attendees(gmdate('Y-m-d', $start)) : [];
+    $statuses = [];
+    $person_table = $wpdb->prefix . 'lp_person';
+    foreach ($wpdb->get_col("SELECT id FROM `$person_table` WHERE is_contributor = 1") as $id) {
+        $statuses['person:' . $id] = lp_member_status(false, false, true, false);
+    }
+    foreach ($wpdb->get_results("SELECT id, is_board_member, is_contributor FROM `$signer_table`", ARRAY_A) ?: [] as $row) {
+        $key = 'signer:' . $row['id'];
+        $statuses[$key] = lp_member_status(true, $row['is_board_member'], $row['is_contributor'], isset($active[$key]));
+    }
+    return $statuses;
 }
 
 /** Meeting events, most recent first. */
@@ -171,7 +194,10 @@ function lp_attendance_get_handler()
     global $wpdb;
     list($event_id) = lp_attendance_ajax_init();
     $rows = $wpdb->get_results($wpdb->prepare(lp_attendance_people_sql(true), $event_id, $event_id), ARRAY_A);
-    wp_send_json_success(array_map('lp_attendance_signer_row', $rows ?: []));
+    wp_send_json_success([
+        'attendees' => array_map('lp_attendance_signer_row', $rows ?: []),
+        'statuses' => (object) lp_attendance_statuses($event_id),
+    ]);
 }
 
 function lp_attendance_save_handler()
@@ -236,6 +262,7 @@ function lp_attendance_add_person_handler()
     };
 
     $name = $field('name');
+    $is_contributor = $field('contributor') === '1' ? 1 : 0;
     $email = $field('email');
     $phone = $field('phone');
     $info = isset($_POST['info']) ? sanitize_textarea_field(wp_unslash($_POST['info'])) : '';
@@ -281,6 +308,7 @@ function lp_attendance_add_person_handler()
         'email' => $email !== '' ? $email : null,
         'phone' => $phone !== '' ? $phone : null,
         'info' => $info !== '' ? $info : null,
+        'is_contributor' => $is_contributor,
     ]);
     if (!$inserted) {
         wp_send_json_error('Database error', 500);
@@ -296,7 +324,9 @@ function lp_attendance_add_person_handler()
          WHERE person.id = %d",
         $person_id
     ), ARRAY_A);
-    wp_send_json_success(lp_attendance_signer_row($row));
+    wp_send_json_success(lp_attendance_signer_row($row) + [
+        'status' => lp_member_status(false, false, $is_contributor, false),
+    ]);
 }
 
 add_action('wp_ajax_lp_attendance_get', 'lp_attendance_get_handler');
@@ -328,6 +358,7 @@ function lp_attendance()
             #lp-attendance-list thead th { position: sticky; top: 0; z-index: 1; background: #f6f7f7; box-shadow: 0 1px 0 #c3c4c7; }
             #lp-attendance-list td, #lp-attendance-list th { text-align: left; vertical-align: top; }
             #lp-attendance-list .check-column { width: 2em; }
+            #lp-attendance-list .status-column { white-space: nowrap; }
             #lp-attendance-list .unsaved { color: #996800; font-style: italic; }
             #lp-attendance-status { margin-left: 1em; }
             #lp-person-dialog { max-width: 32em; }
@@ -349,11 +380,10 @@ function lp_attendance()
         <h2>Attending (<span id="lp-attendance-count">0</span>)</h2>
         <div id="lp-attendance-scroll">
             <table id="lp-attendance-list" class="widefat striped">
-                <thead><tr><th class="check-column"></th><th>Name</th><th>Address</th><th>Email</th><th>Phone</th></tr></thead>
+                <thead><tr><th class="check-column"></th><th>Name</th><th class="status-column">Status</th><th>Address</th><th>Email</th><th>Phone</th></tr></thead>
                 <tbody></tbody>
             </table>
         </div>
-        <p class="description">* Non-CFAL member (has not signed the petition)</p>
         <p id="lp-attendance-actions">
             <button type="button" class="button button-primary" id="lp-attendance-save">Save</button>
             <button type="button" class="button" id="lp-attendance-remove" disabled>Remove</button>
@@ -388,6 +418,7 @@ function lp_attendance()
                     <label for="lp-person-info">General info</label><br>
                     <textarea id="lp-person-info" name="info" rows="3" class="large-text"></textarea>
                 </p>
+                <p><label><input type="checkbox" name="contributor" value="1"> Has contributed funds</label></p>
                 <p id="lp-person-error" role="alert" style="color:#d63638"></p>
                 <p>
                     <button type="submit" class="button button-primary" id="lp-person-add">Add</button>

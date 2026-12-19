@@ -1,6 +1,6 @@
 <?php
 global $lp_db_version;
-$lp_db_version = '1.56';
+$lp_db_version = '1.58';
 
 function lp_db_install()
 {
@@ -72,6 +72,8 @@ function lp_db_install()
 		is_supporter boolean NOT NULL,
 		share_granted boolean NOT NULL,
 		is_helper boolean NOT NULL,
+		is_board_member boolean NOT NULL DEFAULT 0,
+		is_contributor boolean NOT NULL DEFAULT 0,
 		email varchar(50),
 		email_status ENUM('Unknown','Valid','Full','Invalid','Unsubscribed') NOT NULL DEFAULT 'Unknown',
 		phone varchar(20),
@@ -218,6 +220,7 @@ function lp_db_install()
 		email varchar(50),
 		phone varchar(20),
 		info text,
+		is_contributor boolean NOT NULL DEFAULT 0,
 		PRIMARY KEY  (id),
 		KEY address_id (address_id)
 	) $charset_collate;";

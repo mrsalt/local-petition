@@ -87,7 +87,7 @@ function lp_admin_bar_menu(WP_Admin_Bar $admin_bar)
             'parent' => null,
             'group'  => null,
             'title' => 'Review New Signers (' . $count . ')', //you can use img tag with image link. it will show the image icon Instead of the title.
-            'href'  => admin_url('admin.php?page=lp-review-signers&Status=Unreviewed'),
+            'href'  => admin_url('admin.php?page=lp-review-signers&Reviewed=Unreviewed'),
             'meta' => [
                 'title' => __('Approve new signers so they will become visible on the site', 'textdomain'), //This title will show on hover
             ]

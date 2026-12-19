@@ -23,10 +23,11 @@
     let shown = [];     // candidates currently listed
     let active = -1;    // index into shown highlighted by arrow keys
     let loadToken = 0;  // discards out-of-date attendee loads
+    let statuses = {};  // key -> membership status as of the selected meeting; absent means Non-Member
 
     const key = c => `${c.kind}:${c.id}`;
-    const displayName = c => c.kind === 'person' ? c.name + '*' : c.name;
-    const label = c => c.city ? `${displayName(c)} (${c.city})` : displayName(c);
+    const label = c => c.city ? `${c.name} (${c.city})` : c.name;
+    const statusOf = c => statuses[key(c)] || 'Non-Member';
     const idsOfKind = (list, kind) => list.filter(a => a.kind === kind).map(a => a.id);
     const currentEventId = () => parseInt(eventSelect.value, 10) || 0;
     const hasUnsaved = () => attendees.some(a => !a.saved);
@@ -52,7 +53,7 @@
 
     function populateYears() {
         const years = new Set(events.map(e => e.year));
-        years.add(cfg.currentYear);
+        years.add(Number(cfg.currentYear)); // localized values arrive as strings
         [...years].sort((a, b) => b - a).forEach(y => {
             const o = document.createElement('option');
             o.value = o.textContent = y;
@@ -88,12 +89,14 @@
     function loadAttendees() {
         const token = ++loadToken;
         attendees = [];
+        statuses = {};
         renderAttendees();
         setStatus('');
         if (!currentEventId()) return;
-        post('lp_attendance_get', {}).then(rows => {
+        post('lp_attendance_get', {}).then(data => {
             if (token !== loadToken) return;
-            attendees = rows.map(r => ({ ...r, saved: true, checked: false }));
+            statuses = data.statuses;
+            attendees = data.attendees.map(r => ({ ...r, saved: true, checked: false }));
             renderAttendees();
             renderCandidates();
         }).catch(err => token === loadToken && setStatus('Could not load attendees: ' + err.message, true));
@@ -210,11 +213,11 @@
             const box = document.createElement('input');
             box.type = 'checkbox';
             box.checked = a.checked;
-            box.setAttribute('aria-label', 'Select ' + displayName(a));
+            box.setAttribute('aria-label', 'Select ' + a.name);
             box.addEventListener('change', () => { a.checked = box.checked; updateButtons(); });
             checkCell.appendChild(box);
             const nameCell = document.createElement('td');
-            nameCell.textContent = displayName(a);
+            nameCell.textContent = a.name;
             if (!a.saved) {
                 const tag = document.createElement('span');
                 tag.className = 'unsaved';
@@ -223,7 +226,7 @@
             }
             tr.appendChild(checkCell);
             tr.appendChild(nameCell);
-            [a.address, a.email, a.phone].forEach(text => {
+            [statusOf(a), a.address, a.email, a.phone].forEach(text => {
                 const td = document.createElement('td');
                 td.textContent = text || '';
                 tr.appendChild(td);
@@ -302,6 +305,7 @@
         personError.textContent = 'Saving…';
         personError.style.color = '';
         post('lp_attendance_add_person', { fields }).then(person => {
+            statuses[key(person)] = person.status;
             candidates.push(person);
             candidates.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
             personDialog.close();

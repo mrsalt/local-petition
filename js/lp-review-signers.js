@@ -8,8 +8,9 @@
     const PAGE_SIZES = [25, 50, 100, 250, 500, 1000];
     const INTERNAL = new Set(['slug', 'CampaignStatus']); // never shown as columns
     const NO_FILTER = new Set(['ID', 'Created', 'Name', 'Photo', 'Title', 'Email', 'Phone', 'Comments', 'Line 1', 'Line 2']);
-    const YES_NO = new Set(['Share Public', 'Helper', 'Supporter']);
-    const COOKIE = 'lp-hidden-columns-signers';
+    const YES_NO = new Set(['Share Public', 'Helper', 'Supporter', 'Board Member', 'Contributing Member']);
+    const COOKIE = 'lp-hidden-columns-signers-v2';
+    const OLD_COOKIE = 'lp-hidden-columns-signers'; // saved when 'Status' meant what is now 'Reviewed'
     const CookieJar = window.Cookies;
     const columns = rows.length ? Object.keys(rows[0]).filter(k => !INTERNAL.has(k)) : [];
     const filterColumns = columns.filter(c => !NO_FILTER.has(c));
@@ -45,7 +46,9 @@
 
     function loadHidden() {
         try {
-            const raw = CookieJar && CookieJar.get(COOKIE);
+            let raw = CookieJar && CookieJar.get(COOKIE);
+            const old = !raw && CookieJar && CookieJar.get(OLD_COOKIE);
+            if (old) raw = JSON.stringify(JSON.parse(old).map(c => c === 'Status' ? 'Reviewed' : c));
             const list = raw ? JSON.parse(raw) : [];
             return Array.isArray(list) ? list.filter(c => columns.includes(c)) : [];
         } catch (e) {
@@ -139,33 +142,16 @@
 
     function dataTable(pageRows) {
         const visible = columns.filter(c => !hidden.includes(c));
-        const all = el('input', { type: 'checkbox' });
-        all.addEventListener('click', () => {
-            table.querySelectorAll('td.lp-table-data input[type=checkbox]').forEach(cb => { cb.checked = all.checked; });
-        });
         const table = el('table', { class: 'lp-table' },
-            el('tr', { class: 'lp-table-header-row' }, el('th', null, all),
+            el('tr', { class: 'lp-table-header-row' }, el('th'),
                 visible.map(c => el('th', { class: 'lp-table-header' }, c))));
         pageRows.forEach((r, i) => {
             table.appendChild(el('tr', { class: 'lp-table-row ' + (i % 2 === 0 ? 'lp-even-row' : 'lp-odd-row') },
-                el('td', { class: 'lp-table-data' }, el('input', { type: 'checkbox', name: `user-id[${r.ID}]` })),
+                el('td', { class: 'lp-table-data' }, el('button', { type: 'button', class: 'button button-small', 'aria-label': 'Edit ' + r.Name, onclick: () => openSearchDialog(r) }, 'Edit')),
                 visible.map(c => el('td', { class: 'lp-table-data' },
                     c === 'Photo' ? el('img', { src: photoUrl(r), style: 'width: 100px;' }) : display(c, r[c])))));
         });
         return table;
-    }
-
-    function bulkControls() {
-        const option = v => el('option', null, v);
-        const div = el('div');
-        if ('Status' in state.filters) {
-            div.append('Change status of selected to: ',
-                el('select', { name: 'new_status' }, ['-- No Change --', 'Unreviewed', 'Approved', 'Quarantined', 'Duplicate'].map(option)));
-        }
-        div.append(' change email to: ',
-            el('select', { name: 'new_email_status' }, ['-- No Change --', 'Unknown', 'Valid', 'Full', 'Invalid', 'Unsubscribed'].map(option)),
-            ' ', el('input', { type: 'submit' }));
-        return div;
     }
 
     function pager(total) {
@@ -206,12 +192,12 @@
         if (!matching.length) {
             root.append(el('br'), el('p', null, 'There are no users that match the current criteria.'));
         } else {
-            root.append(el('form', { method: 'post' }, dataTable(pageRows), el('br'), bulkControls()),
+            root.append(dataTable(pageRows), el('br'),
                 el('div', null, `${matching.length} results`), pager(matching.length), perPage(),
                 el('a', { href: '/wp-admin/admin-ajax.php?action=lp_fetch_signers', download: `signers-${new Date().toISOString().slice(0, 10)}.csv` }, 'Download'));
         }
         root.append(el('div', { class: 'lp-bottom-buttons' },
-            el('button', { type: 'button', class: 'button', onclick: openSearchDialog }, 'Search'), ' ',
+            el('button', { type: 'button', class: 'button', onclick: () => openSearchDialog() }, 'Search'), ' ',
             el('button', { type: 'button', class: 'button', onclick: openEmailDialog }, 'Email')));
     }
 
@@ -298,15 +284,27 @@
         searchCombo.classList.toggle('open', found.length > 0);
     }
 
-    const EDIT_FIELDS = new Set(['Email', 'Phone', 'Email Status']);
-    let searchFooter, searchSave, searchMessage, editInputs = {}, pickedRow = null;
+    const REVIEW_STATUSES = ['Unreviewed', 'Approved', 'Quarantined', 'Duplicate'];
+    const CHECK_FIELDS = new Set(['Board Member', 'Contributing Member']);
+    const EDIT_FIELDS = new Set(['Reviewed', 'Email', 'Phone', 'Email Status', ...CHECK_FIELDS]);
+    let searchFooter, searchSave, searchMessage, statusCell, editInputs = {}, pickedRow = null;
 
-    const originalValues = row => ({ Email: row.Email || '', Phone: row.Phone || '', 'Email Status': row['Email Status'] || 'Unknown' });
+    const originalValues = row => ({
+        Reviewed: row.Reviewed, Email: row.Email || '', Phone: row.Phone || '', 'Email Status': row['Email Status'] || 'Unknown',
+        'Board Member': display('Board Member', row['Board Member']), 'Contributing Member': display('Contributing Member', row['Contributing Member']),
+    });
+
+    // The edited value in the same form as originalValues().
+    function editedValue(f) {
+        const ctl = editInputs[f];
+        if (CHECK_FIELDS.has(f)) return ctl.checked ? 'Yes' : 'No';
+        return ctl.value.trim();
+    }
 
     function isDirty() {
         if (!pickedRow) return false;
         const orig = originalValues(pickedRow);
-        return [...EDIT_FIELDS].some(f => editInputs[f].value.trim() !== orig[f]);
+        return [...EDIT_FIELDS].some(f => editedValue(f) !== orig[f]);
     }
 
     function updateSaveState() {
@@ -316,8 +314,11 @@
     function editControl(c, row) {
         const orig = originalValues(row)[c];
         let ctl;
-        if (c === 'Email Status') {
-            ctl = el('select', null, EMAIL_STATUSES.map(v => el('option', { value: v }, v)));
+        if (CHECK_FIELDS.has(c)) {
+            ctl = el('input', { type: 'checkbox', 'aria-label': c });
+            ctl.checked = orig === 'Yes';
+        } else if (c === 'Email Status' || c === 'Reviewed') {
+            ctl = el('select', null, (c === 'Reviewed' ? REVIEW_STATUSES : EMAIL_STATUSES).map(v => el('option', { value: v }, v)));
             ctl.value = orig;
         } else {
             ctl = el('input', { type: c === 'Email' ? 'email' : 'tel', maxlength: c === 'Email' ? 50 : 20, value: orig, class: 'regular-text' });
@@ -337,9 +338,10 @@
         const table = el('table', { class: 'lp-details' });
         [...columns, 'CampaignStatus'].forEach(c => {
             const label = c === 'CampaignStatus' ? 'Campaign Status' : c;
-            table.appendChild(el('tr', null, el('th', null, label + ':'),
-                el('td', null, c === 'Photo' ? el('img', { src: photoUrl(row), style: 'width: 100px;' })
-                    : EDIT_FIELDS.has(c) ? editControl(c, row) : display(c, row[c]))));
+            const cell = el('td', null, c === 'Photo' ? el('img', { src: photoUrl(row), style: 'width: 100px;' })
+                : EDIT_FIELDS.has(c) ? editControl(c, row) : display(c, row[c]));
+            if (c === 'Status') statusCell = cell;
+            table.appendChild(el('tr', null, el('th', null, label + ':'), cell));
         });
         searchDetails.replaceChildren(table);
         searchMessage.textContent = '';
@@ -348,11 +350,12 @@
         searchInput.focus();
     }
 
-    function saveContact() {
+    function saveSigner() {
         const row = pickedRow;
         const body = new URLSearchParams({
-            action: 'lp_update_signer_contact', nonce: cfg.nonce, id: row.ID,
-            email: editInputs.Email.value.trim(), phone: editInputs.Phone.value.trim(), email_status: editInputs['Email Status'].value,
+            action: 'lp_update_signer', nonce: cfg.nonce, id: row.ID,
+            email: editedValue('Email'), phone: editedValue('Phone'), email_status: editedValue('Email Status'), reviewed: editedValue('Reviewed'),
+            board_member: editInputs['Board Member'].checked ? 1 : 0, contributing_member: editInputs['Contributing Member'].checked ? 1 : 0,
         });
         searchSave.disabled = true;
         searchMessage.style.color = '';
@@ -361,13 +364,11 @@
             .then(r => r.json().catch(() => ({ success: false, data: 'Unexpected response (HTTP ' + r.status + ')' })))
             .then(res => {
                 if (!res.success) throw new Error(res.data || 'Save failed');
-                row.Email = res.data.email;
-                row.Phone = res.data.phone;
-                row['Email Status'] = res.data.email_status;
+                Object.assign(row, res.data);
                 if (pickedRow === row) {
                     editInputs.Email.value = row.Email || '';
                     editInputs.Phone.value = row.Phone || '';
-                    editInputs['Email Status'].value = row['Email Status'];
+                    statusCell.textContent = row.Status;
                     searchMessage.textContent = 'Saved.';
                 }
                 render(); // refresh the table behind the dialog
@@ -379,7 +380,8 @@
             .finally(updateSaveState);
     }
 
-    function openSearchDialog() {
+    // With a row (from its Edit button) the dialog opens with that signer loaded.
+    function openSearchDialog(row) {
         if (!searchDialog) {
             searchDialog = makeDialog('Search signers', 'lp-search-dialog');
             searchDialog.appendChild(el('button', { type: 'button', class: 'lp-dialog-close', 'aria-label': 'Close', title: 'Close', onclick: () => searchDialog.close() }, '×'));
@@ -406,13 +408,14 @@
                     searchCombo.classList.remove('open');
                 }
             });
-            searchSave = el('button', { type: 'button', class: 'button button-primary', disabled: true, onclick: saveContact }, 'Save');
+            searchSave = el('button', { type: 'button', class: 'button button-primary', disabled: true, onclick: saveSigner }, 'Save');
             searchMessage = el('span', { class: 'lp-search-message' });
             searchFooter = el('div', { class: 'lp-search-footer', hidden: true }, searchSave, ' ', searchMessage);
             searchDialog.append(searchCombo, searchDetails, searchFooter);
         }
         searchDialog.showModal();
         searchInput.focus();
+        if (row) pickPerson(row);
     }
 
     // ---- Email dialog -----------------------------------------------------------
@@ -422,7 +425,7 @@
     const EXCLUDED_REVIEW_STATUSES = new Set(['Quarantined', 'Duplicate']);
     let emailDialog, statusBoxes, cityBoxes, cityPicker, cityButton, quantityInput, emailResult;
 
-    const emailEligible = () => rows.filter(r => r.CampaignStatus === 'Active' && !EXCLUDED_REVIEW_STATUSES.has(r.Status));
+    const emailEligible = () => rows.filter(r => r.CampaignStatus === 'Active' && !EXCLUDED_REVIEW_STATUSES.has(r.Reviewed));
 
     function updateCityButton() {
         const on = cityBoxes.filter(b => b.checked).length;
