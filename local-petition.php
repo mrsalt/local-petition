@@ -78,6 +78,7 @@ add_shortcode('campaign_routes', 'lp_campaign_routes');
 require_once('_inc/lp-basic-map.php');
 add_shortcode('basic_map', 'lp_basic_map');
 require_once('_inc/lp-census.php');
+require_once('_inc/lp-events-list.php');
 
 // Register AJAX handlers
 add_action('wp_ajax_lp_get_supporters_json', 'lp_get_supporters_json_handler');
